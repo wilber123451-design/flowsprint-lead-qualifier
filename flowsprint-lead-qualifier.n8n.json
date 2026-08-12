@@ -1,0 +1,135 @@
+{
+  "name": "FlowSprint - Lead Intake Qualifier",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "flowsprint-lead-qualifier",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [-720, 0],
+      "id": "ad951998-f04d-4e41-b83a-522ae64c14b0",
+      "name": "Receive Lead",
+      "webhookId": "5c333573-3f08-4c09-ad2d-9b595a92c467"
+    },
+    {
+      "parameters": {
+        "jsCode": "const incoming = $input.first().json;\nconst raw = incoming.body ?? incoming;\n\nconst text = (value) => String(value ?? '').trim();\nconst numberFrom = (value) => {\n  const parsed = Number(String(value ?? '').replace(/[^0-9.]/g, ''));\n  return Number.isFinite(parsed) ? parsed : 0;\n};\n\nconst lead = {\n  name: text(raw.name),\n  email: text(raw.email).toLowerCase(),\n  company: text(raw.company),\n  phone: text(raw.phone),\n  project: text(raw.project),\n  budgetUsd: numberFrom(raw.budgetUsd ?? raw.budget),\n  timelineDays: numberFrom(raw.timelineDays ?? raw.timeline),\n  source: text(raw.source) || 'webhook',\n  receivedAt: new Date().toISOString()\n};\n\nlead.validEmail = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(lead.email);\nlead.missingFields = [\n  ['name', lead.name],\n  ['email', lead.email],\n  ['project', lead.project]\n].filter(([, value]) => !value).map(([field]) => field);\n\nreturn [{ json: lead }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-480, 0],
+      "id": "2c640796-83b7-4c83-b09f-8d7f37342796",
+      "name": "Normalize Lead"
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $input.first().json;\nlet score = 0;\nconst reasons = [];\n\nif (lead.validEmail) { score += 10; reasons.push('valid email'); }\nif (lead.company) { score += 10; reasons.push('company supplied'); }\nif (lead.phone) { score += 5; reasons.push('phone supplied'); }\n\nif (lead.budgetUsd >= 1000) { score += 35; reasons.push('budget at least $1,000'); }\nelse if (lead.budgetUsd >= 500) { score += 25; reasons.push('budget at least $500'); }\nelse if (lead.budgetUsd >= 200) { score += 15; reasons.push('budget at least $200'); }\n\nif (lead.timelineDays > 0 && lead.timelineDays <= 14) { score += 20; reasons.push('urgent timeline'); }\nelse if (lead.timelineDays <= 30 && lead.timelineDays > 0) { score += 10; reasons.push('defined timeline'); }\n\nif (lead.project.length >= 80) { score += 20; reasons.push('detailed project brief'); }\nelse if (lead.project.length >= 30) { score += 10; reasons.push('usable project brief'); }\n\nscore = Math.min(score, 100);\nreturn [{ json: { ...lead, score, reasons, qualified: score >= 60 && lead.validEmail && lead.missingFields.length === 0 } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-240, 0],
+      "id": "e75d6865-e95d-4135-ad6b-6ae4a6e2154b",
+      "name": "Score Lead"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6845e649-4398-4ee1-80f5-9046c2102ee2",
+              "leftValue": "={{ $json.qualified }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [0, 0],
+      "id": "3d1bc4bc-a97e-4508-b05b-05867ebc4215",
+      "name": "Qualified?"
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $input.first().json;\nreturn [{ json: { ok: true, decision: 'qualified', nextAction: 'book_discovery_call', lead } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, -100],
+      "id": "38a8b826-05c7-4c80-b338-1717caf45f55",
+      "name": "Prepare Qualified Response"
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $input.first().json;\nreturn [{ json: { ok: true, decision: 'manual_review', nextAction: 'request_missing_details', lead } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 100],
+      "id": "be37fc9e-a37a-43a0-826f-6f730985a290",
+      "name": "Prepare Review Response"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [500, 0],
+      "id": "780343e1-3b0c-4072-9204-4b1f891bb2b0",
+      "name": "Return Decision"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Receive Lead": {
+      "main": [[{"node": "Normalize Lead", "type": "main", "index": 0}]]
+    },
+    "Normalize Lead": {
+      "main": [[{"node": "Score Lead", "type": "main", "index": 0}]]
+    },
+    "Score Lead": {
+      "main": [[{"node": "Qualified?", "type": "main", "index": 0}]]
+    },
+    "Qualified?": {
+      "main": [
+        [{"node": "Prepare Qualified Response", "type": "main", "index": 0}],
+        [{"node": "Prepare Review Response", "type": "main", "index": 0}]
+      ]
+    },
+    "Prepare Qualified Response": {
+      "main": [[{"node": "Return Decision", "type": "main", "index": 0}]]
+    },
+    "Prepare Review Response": {
+      "main": [[{"node": "Return Decision", "type": "main", "index": 0}]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "96dc225c-aac7-4dd4-980d-b4b18ccab35b",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}
